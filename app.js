@@ -1,10 +1,14 @@
 // Vet dnevnik. Podaci su samo na ovom uređaju (localStorage), ništa se ne šalje.
 // Povezana Google tabela se samo čita, kad korisnik dodirne „Ažuriraj”.
 "use strict";
-const KEY = "vet-dnevnik-v1";
+const VERSION = "1.1, 31.12.2026.";
+const KEY = "vet-dnevnik-v1", BAD = KEY + "-ostecen-";
 const empty = () => ({ patients: [], log: [] });
-let data = empty(), tab = "danas", openId = null, installEvt = null, loadError = false;
-try { const s = localStorage.getItem(KEY); if (s) data = check(JSON.parse(s)); } catch (e) { loadError = true; }
+let data = empty(), tab = "danas", openId = null, installEvt = null;
+// Oštećen zapis (raw) se ne prepisuje dok se ne odvoji, vidi recover().
+let raw = null, loadError = false, storeOff = false, rawTaken = false;
+try { raw = localStorage.getItem(KEY); } catch (e) { storeOff = true; }
+if (raw) try { data = check(JSON.parse(raw)); } catch (e) { loadError = true; }
 
 const $ = s => document.querySelector(s), app = $("#app"), dlg = $("#dlg"), form = $("#dlg form");
 const pad = n => String(n).padStart(2, "0");
@@ -19,7 +23,8 @@ function check(d) {
   return d;
 }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(data)); loadError = false; }
+  if (loadError) return draw();
+  try { localStorage.setItem(KEY, JSON.stringify(data)); }
   catch (e) { ask("Upis nije sačuvan. Memorija telefona je puna ili zaključana.", [], null, "U redu"); }
   draw();
 }
@@ -118,9 +123,17 @@ function drawSheet(p) {
 }
 
 const active = (i, d) => (!i.from || i.from <= d) && (!i.to || i.to >= d);
+// Kad se sati promene posle upisa, tog dana ostaju stari sati (hold), da se ista doza ne traži ponovo.
+const timesOf = (i, d) => i.hold?.date === d ? i.hold.times : i.times;
 const given = (i, t, d) => data.log.find(l => l.item === i.id && l.slot === t && l.date === d);
-function give(p, i, t) {
+const named = (l, i) => l.item === i.id || l.text === "Dato: " + i.name || l.text.startsWith("Dato: " + i.name + ", ");
+const givenToday = (p, i) => data.log.filter(l => l.p === p.id && l.slot && l.date === today() && named(l, i)).sort((a, b) => a.at.localeCompare(b.at));
+// Isti lek upisan danas pod terminom koji više ne postoji (izmenjen ili obrisan pa ponovo dodat)
+const stray = (p, i) => givenToday(p, i).filter(l => !p.items.some(x => x.id === l.item && active(x, today()) && timesOf(x, today()).includes(l.slot)));
+function give(p, i, t, sure) {
   if (given(i, t, today())) return;
+  const s = stray(p, i);
+  if (s.length && !sure) return ask(`${i.name} je danas već dat u ${s.map(l => l.at).join(", ")}, po starom terminu. Upisati još jedno davanje?`, [], () => give(p, i, t, true), "Da, dat je još jednom");
   data.log.push({ id: uid(), p: p.id, item: i.id, slot: t, date: today(), at: now(), text: "Dato: " + i.name + (i.dose ? ", " + i.dose : "") });
   save();
 }
@@ -129,7 +142,8 @@ function removeLog(l) { ask("Obrisati upis: " + l.text + "?", [], () => { data.l
 function drawToday() {
   el("h1", app, "Danas, " + show(today()));
   const rows = [];
-  for (const p of data.patients) for (const i of p.items) if (active(i, today())) for (const t of i.times) rows.push({ p, i, t, done: given(i, t, today()) });
+  for (const p of data.patients) for (const i of p.items) if (active(i, today())) for (const t of timesOf(i, today())) rows.push({ p, i, t, done: given(i, t, today()) });
+  for (const l of data.log) if (l.slot && l.date === today() && !rows.some(r => r.done === l)) { const p = data.patients.find(x => x.id === l.p); if (p) rows.push({ p, i: { id: l.item, name: l.text.replace(/^Dato: /, "") }, t: l.slot, done: l }); }
   rows.sort((a, b) => a.t.localeCompare(b.t));
   if (!data.patients.length) {
     const c = el("div", app, null, "card"); el("p", c, "Dodajte pacijenta, pa mu upišite terapiju i šta želite da pratite.");
@@ -140,7 +154,9 @@ function drawToday() {
   for (const r of rows) {
     const late = !r.done && r.t < now();
     const c = el("div", app, null, "card" + (late ? " late" : "")), row = el("div", c, null, "item"), d = el("div", row);
-    el("b", d, `${r.t} · ${r.p.name}`); el("div", d, r.i.name + (r.i.dose ? ", " + r.i.dose : ""));
+    el("b", d, `${r.t} · ${r.p.name}`); el("div", d, r.done ? r.done.text.replace(/^Dato: /, "") : r.i.name + (r.i.dose ? ", " + r.i.dose : ""));
+    const before = r.done ? [] : givenToday(r.p, r.i);
+    if (before.length) el("small", d, "Danas već dato u " + before.map(l => l.at).join(", "));
     if (r.i.note) el("small", d, r.i.note);
     el("small", d, r.done ? "✓ dato u " + r.done.at : late ? "kasni" : "čeka");
     r.done ? btn(row, "Poništi", () => removeLog(r.done)) : btn(row, "Dato", () => give(r.p, r.i, r.t), "main");
@@ -163,7 +179,11 @@ function editItem(p, i, typed) {
     const raw = v.times.split(/[,;\s]+/).filter(Boolean), times = [];
     for (const x of raw) { const m = /^(\d{1,2})(?:[:.](\d{2}))?h?$/.exec(x); if (!m || +m[1] > 23 || +(m[2] || 0) > 59) return ask(`Sat „${x}” nije ispravan. Primer: 08:00, 20:00`, [], () => editItem(p, i, { ...v, times: raw }), "Ispravi"); times.push(pad(+m[1]) + ":" + (m[2] || "00")); }
     v.times = [...new Set(times)].sort();
-    if (i) Object.assign(i, v); else p.items.push({ id: uid(), ...v }); save();
+    if (!i) { p.items.push({ id: uid(), ...v }); return save(); }
+    const d = today(), logged = data.log.some(l => l.item === i.id && l.slot && l.date === d), old = timesOf(i, d);
+    if (!logged) delete i.hold; else if (v.times.join() !== old.join()) i.hold = { date: d, times: old }; else delete i.hold;
+    Object.assign(i, v); save();
+    if (i.hold) ask(`Novi sati važe od sutra, jer je ${i.name} danas već upisan. Danas ostaje: ${i.hold.times.join(", ")}.`, [], null, "U redu");
   }, "Sačuvaj", i && ["Obriši terapiju", () => ask(`Obrisati ${i.name}? Stari upisi ostaju u istoriji.`, [], () => { p.items = p.items.filter(x => x !== i); save(); }, "Obriši")]);
 }
 function editField(p) {
@@ -189,7 +209,7 @@ function drawPatients() {
   btn(app, "Izmeni pacijenta", () => editPatient(p));
   if (p.sheet) drawSheet(p);
   el("h2", app, p.sheet ? "Moja terapija za ovog pacijenta" : "Terapija"); let c = el("div", app, null, "card");
-  for (const i of p.items) { const row = el("div", c, null, "item"), d = el("div", row); el("b", d, i.name + (i.dose ? ", " + i.dose : "")); el("small", d, i.times.join(", ") + (i.from ? ` · od ${show(i.from)}` : "") + (i.to ? ` · do ${show(i.to)}` : "")); btn(row, "Izmeni", () => editItem(p, i)); }
+  for (const i of p.items) { const row = el("div", c, null, "item"), d = el("div", row); el("b", d, i.name + (i.dose ? ", " + i.dose : "")); el("small", d, i.times.join(", ") + (i.hold?.date === today() ? ` od sutra, danas ${i.hold.times.join(", ")}` : "") + (i.from ? ` · od ${show(i.from)}` : "") + (i.to ? ` · do ${show(i.to)}` : "")); btn(row, "Izmeni", () => editItem(p, i)); }
   btn(c, "Dodaj terapiju", () => editItem(p), "wide");
   el("h2", app, "Praćenje"); c = el("div", app, null, "card");
   for (const f of p.fields) { const row = el("div", c, null, "item"); el("div", row, f.name); btn(row, "Upiši", () => record(p, f)); }
@@ -202,39 +222,62 @@ function drawPatients() {
   if (log.length > 100) el("small", c, `Prikazano 100 od ${log.length}. Svi su u rezervnoj kopiji.`);
 }
 
+function download(name, text) { const u = URL.createObjectURL(new Blob([text], { type: "application/json" })), a = document.createElement("a"); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+function restoreBtn(parent, done, cls) {
+  const f = el("input", parent); f.type = "file"; f.accept = ".json,application/json"; f.hidden = true;
+  f.onchange = async () => { try { const d = check(JSON.parse(await f.files[0].text())); ask(`Kopija ima ${d.patients.length} pacijenata i ${d.log.length} upisa. Zameniti sve sadašnje podatke?`, [], () => done(d), "Zameni"); } catch (e) { ask("Ovaj fajl nije kopija Vet dnevnika. Ništa nije promenjeno.", [], null, "U redu"); } f.value = ""; };
+  btn(parent, "Vrati iz kopije", () => f.click(), cls);
+}
+function badKeys() { try { return Object.keys(localStorage).filter(k => k.startsWith(BAD)).sort(); } catch (e) { return []; } }
+
+// Oštećen zapis: prvo se odvoji pod drugim imenom, pa se tek onda čuvaju novi podaci.
+function recover(next) {
+  let kept = false; const k = BAD + Date.now();
+  try { localStorage.setItem(k, raw); kept = localStorage.getItem(k) === raw; } catch (e) {}
+  if (!kept && !rawTaken) return ask("Nema mesta da se oštećeni zapis odvoji. Prvo ga preuzmite kao fajl, pa pokušajte ponovo.", [], null, "U redu");
+  loadError = false; data = next; openId = null; save(); openLink();
+}
+function drawBroken() {
+  el("h1", app, "Podaci nisu pročitani"); const c = el("div", app, null, "card late");
+  el("p", c, "Zapis na ovom telefonu je oštećen. Nije izbrisan i ništa ga neće prepisati dok ne izaberete šta dalje. Do tada upis nije moguć.");
+  restoreBtn(c, recover, "main wide");
+  btn(c, "Preuzmi oštećeni zapis", () => { download(`vet-dnevnik-ostecen-${today()}.txt`, raw); rawTaken = true; }, "wide");
+  btn(c, "Počni bez starih podataka", () => ask("Početi sa praznom aplikacijom? Oštećeni zapis ostaje odvojen i može da se preuzme na strani Podaci.", [], () => recover(empty()), "Počni prazno"), "wide");
+}
+
 function drawData() {
   el("h1", app, "Podaci"); let c = el("div", app, null, "card");
   el("p", c, "Sve što upišete u ovu aplikaciju ostaje samo na ovom telefonu. Ako obrišete podatke pregledača ili promenite telefon, nestaje, zato povremeno sačuvajte kopiju.");
-  btn(c, "Sačuvaj rezervnu kopiju", () => { const u = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" })), a = document.createElement("a"); a.href = u; a.download = `vet-dnevnik-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }, "main wide");
-  const f = el("input", c); f.type = "file"; f.accept = ".json,application/json"; f.hidden = true;
-  f.onchange = async () => { try { const d = check(JSON.parse(await f.files[0].text())); ask(`Kopija ima ${d.patients.length} pacijenata i ${d.log.length} upisa. Zameniti sve sadašnje podatke?`, [], () => { data = d; openId = null; save(); }, "Zameni"); } catch (e) { ask("Ovaj fajl nije kopija Vet dnevnika. Ništa nije promenjeno.", [], null, "U redu"); } f.value = ""; };
-  btn(c, "Vrati iz kopije", () => f.click(), "wide");
+  btn(c, "Sačuvaj rezervnu kopiju", () => download(`vet-dnevnik-${today()}.json`, JSON.stringify(data, null, 1)), "main wide");
+  restoreBtn(c, d => { data = d; openId = null; save(); }, "wide");
+  for (const k of badKeys()) { const t = new Date(+k.slice(BAD.length)); btn(c, `Preuzmi oštećeni zapis od ${pad(t.getDate())}.${pad(t.getMonth() + 1)}.`, () => download(`vet-dnevnik-ostecen-${k.slice(BAD.length)}.txt`, localStorage.getItem(k) || ""), "wide"); }
   c = el("div", app, null, "card"); el("b", c, "Instalacija");
   if (matchMedia("(display-mode: standalone)").matches) el("p", c, "Aplikacija je instalirana ✓");
   else if (installEvt) btn(c, "Instaliraj na telefon", async () => { installEvt.prompt(); await installEvt.userChoice; installEvt = null; draw(); }, "main wide");
   else el("p", c, "Android: u Chrome meniju ⋮ izaberite „Dodaj na početni ekran”. iPhone: u Safariju dugme za deljenje, pa „Dodaj na početni ekran”.");
-  el("small", app, "Aplikacija ne zvoni i ne šalje podsetnike.");
+  el("small", app, "Aplikacija ne zvoni i ne šalje podsetnike. Verzija " + VERSION);
 }
 
 function draw() {
   app.textContent = "";
-  if (loadError) el("div", app, "Sačuvani podaci ne mogu da se pročitaju. Pre novog upisa vratite rezervnu kopiju.", "card late");
-  ({ danas: drawToday, pacijenti: drawPatients, podaci: drawData })[tab]();
+  if (storeOff) el("div", app, "Memorija pregledača nije dostupna. Upisi se neće sačuvati.", "card late");
+  loadError ? drawBroken() : ({ danas: drawToday, pacijenti: drawPatients, podaci: drawData })[tab]();
   for (const b of document.querySelectorAll("nav button")) b.dataset.t === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
 }
 for (const b of document.querySelectorAll("nav button")) b.onclick = () => { tab = b.dataset.t; openId = null; draw(); scrollTo(0, 0); };
 addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if (tab === "podaci") draw(); });
-addEventListener("storage", e => { if (e.key === KEY && e.newValue) { try { data = check(JSON.parse(e.newValue)); draw(); } catch (x) {} } });
+addEventListener("storage", e => { if (e.key === KEY && e.newValue) { try { data = check(JSON.parse(e.newValue)); loadError = false; draw(); } catch (x) {} } });
 setInterval(() => { if (dlg.hidden && tab === "danas") draw(); }, 60000);
 navigator.storage?.persist?.();
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js");
 draw();
 // Lični link: .../#tabela=ID&ime=Ime (deo posle # ne stiže do servera)
-{
+function openLink() {
+  if (loadError) return;
   const h = new URLSearchParams(location.hash.slice(1)), id = sheetId(h.get("tabela") || "");
-  if (id) {
-    history.replaceState(null, "", location.pathname);
-    const name = (h.get("ime") || "Pacijent").slice(0, 60);
-    ask(`Povezati pacijenta „${name}” sa Google tabelom vlasnika?`, [], () => link(id, name), "Poveži");
-  }
+  if (!id) return;
+  history.replaceState(null, "", location.pathname);
+  const name = (h.get("ime") || "Pacijent").slice(0, 60);
+  ask(`Povezati pacijenta „${name}” sa Google tabelom vlasnika?`, [], () => link(id, name), "Poveži");
 }
+openLink();
