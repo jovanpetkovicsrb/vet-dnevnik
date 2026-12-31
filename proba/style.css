@@ -21,3 +21,7 @@ footer{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:
 nav{display:flex;max-width:640px;margin:auto}nav button{flex:1;border:0;background:none;border-radius:0;padding:10px 2px;font-size:15px}nav button[aria-current=page]{color:var(--acc);font-weight:700;box-shadow:inset 0 3px var(--acc)}
 #dlg{position:fixed;inset:0;background:#0009;z-index:5;display:flex;align-items:flex-end;justify-content:center}#dlg form{background:var(--card);width:100%;max-width:640px;max-height:92vh;overflow:auto;border-radius:16px 16px 0 0;padding:16px}#dlg h2{margin-top:0}
 summary{min-height:44px;cursor:pointer;display:flex;align-items:center}
+
+a.poziv{display:inline-block;margin-top:8px;padding:12px 16px;border-radius:10px;background:#a12a1f;color:#fff;font-weight:700;text-decoration:none}
+fieldset{border:0;padding:0;margin:0 0 12px}legend{font-weight:600;padding:0;margin-bottom:4px}.cip{margin:3px 6px 3px 0;min-height:44px;padding:8px 14px;border-radius:22px}.cip[aria-pressed=true]{background:var(--acc);color:var(--on);border-color:var(--acc);font-weight:700}
+.mreza{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}.dan summary{display:block}.dan summary b::after{content:" ▾"}.dan:not([open]) summary b::after{content:" ▸"}
